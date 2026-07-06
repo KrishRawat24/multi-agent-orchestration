@@ -1,17 +1,13 @@
-"""
-database.py
------------
-PostgreSQL connection, tables, and hardcoded seed data.
 
-Set DATABASE_URL in your .env, or it falls back to a local default.
-Run `python -m app.database` once to create tables + seed sample rows.
-"""
 
 import os
 from datetime import datetime
+from dotenv import load_dotenv
 from sqlalchemy import (create_engine, Column, Integer, String, Float,
                         Boolean, DateTime)
 from sqlalchemy.orm import declarative_base, sessionmaker
+
+load_dotenv()
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
