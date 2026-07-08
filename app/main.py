@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, Flight, Hotel, Booking, init_db
+from app.database_pgvector import init_pgvector
 
 app = FastAPI(title="Travel Data API (POC1)", version="1.0")
 
@@ -32,6 +33,7 @@ def get_db():
 @app.on_event("startup")
 def _startup():
     init_db()
+    init_pgvector()
 
 
 # ---- Response shapes -----------------------------------------------------
@@ -69,6 +71,7 @@ def search_flights(
     cheapest_only: bool = Query(False),
     db: Session = Depends(get_db),
 ):
+    print("buid search_flights api methd called.")
     q = db.query(Flight)
     if city_from:
         q = q.filter(Flight.city_from.ilike(city_from))
@@ -88,6 +91,7 @@ def search_hotels(
     cheapest_only: bool = Query(False),
     db: Session = Depends(get_db),
 ):
+    print("buid search_hotels api methd called.")
     q = db.query(Hotel)
     if city:
         q = q.filter(Hotel.city.ilike(city))
@@ -122,6 +126,7 @@ class BookingOut(BaseModel):
 @app.post("/book", response_model=BookingOut)
 def create_booking(req: BookingRequest, db: Session = Depends(get_db)):
     """Book a flight/hotel. Confirmation gate + idempotency + price-lock."""
+    print("buid create_booking api methd called.")
     if not req.confirmed:
         raise HTTPException(400, "Booking not confirmed. Set confirmed=true.")
 
@@ -156,10 +161,12 @@ def create_booking(req: BookingRequest, db: Session = Depends(get_db)):
 
 @app.get("/bookings", response_model=List[BookingOut])
 def list_bookings(db: Session = Depends(get_db)):
+    print("buid list_bookings api methd called.")
     return db.query(Booking).order_by(Booking.created_at.desc()).all()
 
 
 @app.get("/")
 def root():
+    print("buid root api methd called.")
     return {"status": "ok",
             "try": ["/flights?city_to=Goa", "/hotels?city=Goa", "/docs"]}
