@@ -93,26 +93,7 @@ def init_pgvector() -> None:
             db.commit()
 
     print("7. PGVector initialization complete.")
-'''
-def init_pgvector() -> None:
-    """Enable the pgvector extension, create the RAG documents table, and
-    seed sample knowledge-base content if empty. Safe to run repeatedly."""
-    with engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
 
-    Base.metadata.create_all(engine)
-
-    with SessionLocal() as db:
-        if db.query(RagDocument).count() == 0:
-            for category, content in SAMPLE_DOCUMENTS:
-                vector = _embeddings.embed_query(content)
-                db.add(RagDocument(
-                    category=category,
-                    content=content,
-                    embedding=vector,
-                ))
-            db.commit()
-'''
 
 def search_documents(query: str, k: int = 3) -> list[str]:
     """Return the top-k most similar document contents for a query."""

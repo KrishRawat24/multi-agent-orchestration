@@ -110,7 +110,29 @@ Safeguards on `/book`:
 
 - **Model**: default is `gpt-oss:120b` on Ollama Cloud. Change `OLLAMA_MODEL` in `.env` to any available cloud model.
 - **Free tier**: Ollama Cloud's free tier has session/weekly limits that reset periodically — fine for a POC.
-- **Next branch**: the multi-agent version (supervisor + specialized agents) builds on this baseline.
+
+---
+
+## POC2 — smart orchestration + interactive CLI
+
+Built on the `POC2` branch, on top of the multi-agent baseline (Flight / Hotel / RAG / Orchestration agents, semantic cache, conversation memory, PGVector). Nothing below changes existing behaviour or APIs — it only makes tool loading smarter and adds a CLI.
+
+| New file | Role |
+|------|------|
+| `app/router.py` | Lightweight, mostly-rule-based domain router. Inspects a query and returns which domain(s) (`flight`, `hotel`, `rag`) are relevant, before the orchestrator runs. Defaults to "all domains" when nothing matches, so nothing regresses from POC1. |
+| `app/tool_registry.py` | Central registry of specialist tools (name, domain, description, callable). The orchestrator asks for tools by domain instead of importing every agent tool directly. Adding a new domain is one `register_tool()` call. |
+| `chat.py` | Interactive REPL: `python chat.py`. Reuses `app.agent.ask()` end to end — no duplicated orchestration logic. |
+
+```bash
+python chat.py
+> Find cheapest flight
+> Book hotel
+> What's baggage policy?
+> Book both
+> exit
+```
+
+`app/agent.py` now calls the router before building the orchestration executor, so a flight-only question only loads `flight_agent_tool`, a hotel question only loads `hotel_agent_tool`, and so on — instead of always exposing all three tools as in POC1.
 
 ---
 
