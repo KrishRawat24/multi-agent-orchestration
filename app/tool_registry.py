@@ -56,6 +56,16 @@ def all_tools() -> List[BaseTool]:
     return [spec.tool for spec in _REGISTRY.values()]
 
 
+def describe_tools(tools: Iterable[BaseTool]) -> str:
+    """Bullet list "- name: description" for the orchestrator prompt."""
+    by_name = {spec.name: spec for spec in _REGISTRY.values()}
+    lines = []
+    for t in tools:
+        spec = by_name.get(t.name)
+        lines.append(f"- {t.name}: {spec.description if spec else t.description}")
+    return "\n".join(lines)
+
+
 def get_tools_for_domains(domains: Iterable[str]) -> List[BaseTool]:
     """Return only the tools registered under the given domains.
 
@@ -75,19 +85,21 @@ def get_tools_for_domains(domains: Iterable[str]) -> List[BaseTool]:
 register_tool(
     name="flight_agent_tool",
     domain="flight",
-    description="Search, compare, or book flights.",
+    description="anything about flights (search, compare, cheapest, "
+    "preparing a flight booking).",
     tool=flight_agent_tool,
 )
 register_tool(
     name="hotel_agent_tool",
     domain="hotel",
-    description="Search, compare, or book hotels.",
+    description="anything about hotels (search, compare, cheapest, "
+    "preparing a hotel booking).",
     tool=hotel_agent_tool,
 )
 register_tool(
     name="rag_agent_tool",
     domain="rag",
-    description="Answer knowledge questions (airline policies, "
-    "destination info, general travel FAQs).",
+    description="knowledge questions about airline policies (baggage, "
+    "cancellation, check-in), destination info, or general travel FAQs.",
     tool=rag_agent_tool,
 )

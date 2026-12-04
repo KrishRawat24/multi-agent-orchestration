@@ -1,12 +1,11 @@
-import requests
-
+from langchain.agents import AgentExecutor
 from langchain_core.tools import tool
-from langchain.agents import AgentExecutor, create_tool_calling_agent
 
-from app.llm import get_llm
+from app.agents.base import build_specialist, run_specialist
+from app.api_client import ApiError, api_get
+from app.booking import PendingBooking, pending_bookings
 from app.prompts.hotel_prompt import HOTEL_PROMPT
-
-API_BASE = "http://localhost:8000"
+from app.session_context import current_session_id
 
 _executor: AgentExecutor | None = None
 
@@ -19,102 +18,67 @@ def search_hotels(
     max_price: float = 0,
     cheapest_only: bool = False,
 ) -> str:
-    """Search hotels."""
-
+    """Search hotels. max_price is per night. Leave a field empty to not
+    filter on it. Returns one line per hotel starting with its id."""
     params = {}
-
     if city:
         params["city"] = city
-
-    if max_price:
+    if max_price and max_price > 0:
         params["max_price"] = max_price
-
     if cheapest_only:
         params["cheapest_only"] = True
 
-    r = requests.get(
-        f"{API_BASE}/hotels",
-        params=params,
-        timeout=30,
-    )
-
-    r.raise_for_status()
-
-    hotels = r.json()
+    try:
+        hotels = api_get("/hotels", params=params)
+    except ApiError as exc:
+        return str(exc)
 
     if not hotels:
         return "No hotels found."
-
     return "\n".join(
-        f"id={h['id']} | "
-        f"{h['name']} | "
-        f"Rs.{h['price_per_night']} | "
+        f"id={h['id']} | {h['name']} | {h['city']} | Rs.{h['price_per_night']}/night | "
         f"Rating {h['rating']}"
         for h in hotels
     )
 
 
 @tool
-def propose_hotel_booking(item_id: int) -> str:
-    """
-    Prepare a hotel booking.
-    Never book automatically.
-    """
+def propose_hotel_booking(item_id: int, nights: int = 1) -> str:
+    """Prepare (NOT make) a booking for one hotel id taken from search_hotels
+    results, for the given number of nights (1-30). The user must confirm
+    before anything is booked."""
+    nights = max(1, min(int(nights or 1), 30))
+    try:
+        hotel = api_get(f"/hotels/{int(item_id)}")
+    except ApiError as exc:
+        return "Hotel not found." if exc.status == 404 else str(exc)
 
-    r = requests.get(
-        f"{API_BASE}/hotels",
-        timeout=30,
-    )
-
-    r.raise_for_status()
-
-    match = next(
-        (x for x in r.json() if x["id"] == item_id),
-        None,
-    )
-
-    if not match:
-        return "hotel not found."
-
-    return (
-        f"Booking ready for "
-        f"hotel id={item_id} "
-        f"(Rs.{match['price_per_night']}). "
-        f"Ask user to confirm."
-    )
+    total = hotel["price_per_night"] * nights
+    pending_bookings.propose(current_session_id(), PendingBooking(
+        item_type="hotel",
+        item_id=hotel["id"],
+        description=f"{hotel['name']} ({hotel['city']}), {nights} night(s)",
+        total_price=total,
+        nights=nights,
+    ))
+    return (f"Proposed hotel id={hotel['id']} for {nights} night(s) (Rs.{total}). "
+            "It is NOT booked; the user must reply 'confirm'.")
 
 
-TOOLS = [
-    search_hotels,
-    propose_hotel_booking,
-]
+TOOLS = [search_hotels, propose_hotel_booking]
 
 
 def _build_executor() -> AgentExecutor:
     """Build the Hotel Agent executor once and reuse it."""
     global _executor
-
     if _executor is None:
-        llm = get_llm(temperature=0)
-
-        agent = create_tool_calling_agent(
-            llm=llm,
-            tools=TOOLS,
-            prompt=HOTEL_PROMPT,
-        )
-
-        _executor = AgentExecutor(
-            agent=agent,
-            tools=TOOLS,
-            verbose=True,
-            max_iterations=6,
-        )
-
+        _executor = build_specialist(HOTEL_PROMPT, TOOLS)
     return _executor
 
 
 @tool
 def hotel_agent_tool(query: str) -> str:
-    """Delegate a hotel-related request (search, compare, or book a
-    hotel) to the Hotel Agent."""
-    return _build_executor().invoke({"input": query})["output"]
+    """Delegate a hotel-related request (search, compare, or prepare a
+    hotel booking) to the Hotel Agent. Pass the user's request with any
+    details from the conversation (city, nights, budget, which hotel)."""
+    return run_specialist(_build_executor(), "hotel", query)

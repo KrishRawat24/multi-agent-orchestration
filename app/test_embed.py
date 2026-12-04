@@ -1,24 +1,10 @@
-import os
-from dotenv import load_dotenv
-from langchain_ollama import OllamaEmbeddings
+"""Quick check that the embedding server works:  python -m app.test_embed"""
+from app import config
+from app.llm import get_embeddings
 
-load_dotenv()
-
-print("HOST:", os.getenv("OLLAMA_HOST"))
-print("MODEL:", os.getenv("OLLAMA_EMBED_MODEL"))
-print("KEY:", os.getenv("OLLAMA_API_KEY")[:8] + "...")
-
-emb = OllamaEmbeddings(
-    model=os.getenv("OLLAMA_EMBED_MODEL"),
-    base_url=os.getenv("OLLAMA_HOST"),
-    client_kwargs={
-        "headers": {
-            "Authorization": f"Bearer {os.getenv('OLLAMA_API_KEY')}"
-        }
-    },
-)
-
-print("Creating embedding...")
-result = emb.embed_query("hello world")
-print("SUCCESS!")
-print(result[:10])  # Print first 10 values
+if __name__ == "__main__":
+    print(f"Embedding model {config.OLLAMA_EMBED_MODEL} @ {config.OLLAMA_EMBED_HOST}")
+    vector = get_embeddings().embed_query("hello world")
+    print(f"SUCCESS: {len(vector)} dimensions (EMBED_DIM in .env is {config.EMBED_DIM})")
+    if len(vector) != config.EMBED_DIM:
+        print(f"WARNING: set EMBED_DIM={len(vector)} in .env")

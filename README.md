@@ -1,155 +1,126 @@
-# POC1 — Single-Agent Travel Assistant
+# POC2 — Multi-Agent Travel Assistant
 
-A runnable proof-of-concept: one AI agent (on **Ollama Cloud**, free tier) that searches flights & hotels by calling a FastAPI backend, which pulls from PostgreSQL. The agent can propose a booking; the actual booking is a separate, confirmed, deterministic step.
+A runnable proof-of-concept: an **Orchestration Agent** (on Ollama Cloud) routes each
+request to specialist agents — **Flight**, **Hotel** and **RAG** (knowledge base on
+pgvector) — which call a FastAPI backend over PostgreSQL. Bookings never come from the
+model: agents only *propose*, and a deterministic step books after you type `confirm`.
 
 ```
-user text → agent (Ollama Cloud) → tool → FastAPI → PostgreSQL
-                                                   ↑
-                        POST /book (confirmed=true) — separate, safe path
+you ──► chat.py ──► booking lane ── "confirm"/"cancel" ──► POST /book (deterministic)
+                      │ (otherwise)
+                      ▼
+                   router ──► tool registry ──► Orchestration Agent
+                                                 ├─ flight_agent_tool ─► /flights
+                                                 ├─ hotel_agent_tool  ─► /hotels
+                                                 └─ rag_agent_tool    ─► pgvector
+                   semantic cache (knowledge answers only) · conversation memory
 ```
-
-This is the `POC1` branch of the `multi agent orchestration` repo — the single-agent baseline before the multi-agent upgrade.
 
 ## What's inside
 
 | File | Role |
 |------|------|
-| `app/database.py` | Postgres tables (`flights`, `hotels`, `bookings`) + seed data |
-| `app/main.py` | FastAPI: `/flights`, `/hotels` (search) and `/book`, `/bookings` |
-| `app/llm.py` | Ollama Cloud client (uses your free API key) |
-| `app/agent.py` | Single agent + tools that wrap the API |
-| `.env.example` | copy to `.env` and fill in |
-| `.vscode/` | run/debug configs for VS Code |
+| `app/config.py` | All settings in one place; `python -m app.config init/check` |
+| `app/main.py` | FastAPI: search, `/flights/{id}`, `/hotels/{id}`, `/book`, `/bookings` (API-key protected) |
+| `app/database.py` | Tables (`flights`, `hotels`, `bookings`) + seed data + small migrations |
+| `app/database_pgvector.py` | RAG knowledge base (pgvector, HNSW index) |
+| `app/agent.py` | `ask()` — one chat turn: booking lane → router → orchestrator → cache |
+| `app/booking.py` | Pending bookings per session + explicit confirm/cancel detection |
+| `app/router.py` | Whole-word keyword router (flight / hotel / rag), optional LLM fallback |
+| `app/tool_registry.py` | Registry of specialist tools by domain |
+| `app/agents/` | Orchestration, Flight, Hotel, RAG agents (+ shared `base.py`) |
+| `app/api_client.py` | The only HTTP client agents use (API key, timeouts, friendly errors) |
+| `app/semantic_cache.py` | Cache for knowledge answers (threshold + key-term guard + TTL) |
+| `chat.py` | Interactive CLI |
+| `tests/` | Unit + end-to-end tests (scripted fake LLM, real API and Postgres) |
 
 ---
 
-## Setup (VS Code)
+## Setup (macOS, VS Code)
 
-### 1. Clone the branch
+### 1. Python environment
 ```bash
-git clone -b POC1 <your-repo-url>
-cd <repo>
-```
-
-### 2. Create a virtual environment
-```bash
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS/Linux:
+python3 -m venv .venv
 source .venv/bin/activate
+pip install -r requirements-dev.txt
 ```
 
-### 3. Install dependencies
+### 2. PostgreSQL with pgvector
 ```bash
-pip install -r requirements.txt
-```
-
-### 4. Get your FREE Ollama Cloud API key
-1. Sign up at https://ollama.com (no credit card)
-2. Create a key at https://ollama.com/settings/keys
-
-### 5. Configure environment
-```bash
-cp .env.example .env      # Windows: copy .env.example .env
-```
-Edit `.env` and paste your `OLLAMA_API_KEY`. Set your `DATABASE_URL` too.
-
-### 6. Set up PostgreSQL
-```bash
+brew install postgresql@17 pgvector
+brew services start postgresql@17
 createdb travel
-python -m app.database        # creates tables + seeds sample data
+```
+
+### 3. Local Ollama for embeddings
+```bash
+brew install ollama          # or the app from https://ollama.com/download
+ollama serve                 # if the app isn't already running
+ollama pull embeddinggemma
+```
+
+### 4. Configure
+```bash
+python -m app.config init    # creates .env with a random API_KEY
+```
+Edit `.env`: paste your `OLLAMA_API_KEY` (https://ollama.com/settings/keys) and set
+`DATABASE_URL` to your Postgres user/password. Then:
+```bash
+python -m app.config check   # shows what's set / missing (never prints secrets)
+python -m app.test_embed     # checks the embedding server
 ```
 
 ---
 
 ## Run
 
-**Terminal 1 — the API:**
+**Terminal 1 — API** (creates/migrates tables and seeds data on startup):
 ```bash
 uvicorn app.main:app --reload
 ```
-Test it in the browser / Postman:
-- http://localhost:8000/docs
-- http://localhost:8000/flights?city_from=Delhi&city_to=Goa&max_price=5000
-- http://localhost:8000/hotels?city=Goa&cheapest_only=true
+Swagger UI: http://127.0.0.1:8000/docs → click **Authorize** and paste your `API_KEY`.
 
-**Terminal 2 — the agent:**
+**Terminal 2 — chat:**
 ```bash
-python -m app.agent
-# or ask your own:
-python -m app.agent "cheap flight Delhi to Goa and a budget hotel in Goa"
+python chat.py
+> Find the cheapest flight from Delhi to Goa
+> Also the cheapest hotel there for 2 nights
+> Book both
+> confirm
+> What's IndiGo's baggage policy?
+> exit
 ```
+In VS Code, use the Run/Debug configs: *Run API*, *Run Chat*, *Run Agent*, *Run Tests*.
 
-In VS Code you can also use the Run/Debug panel — two configs are provided: "Run API (uvicorn)" and "Run Agent".
+Set `AGENT_VERBOSE=true` in `.env` to see each agent's tool calls.
 
 ---
 
 ## Booking (safe by design)
 
-The agent **never books on its own**. It searches and proposes; you confirm.
+1. A specialist agent calls `propose_*_booking`, which puts the item in your session's
+   **pending** list (price read from the database).
+2. The assistant prints exactly what is pending and the total.
+3. Only your own message `confirm` / `yes` / `book both` books it, through
+   `POST /book`; `cancel` / `no` discards it. Pending items expire after 15 minutes.
 
-```
-POST http://localhost:8000/book
-{
-  "item_type": "flight",
-  "item_id": 3,
-  "confirmed": true,
-  "idempotency_key": "me-2026-07-01-flight3"
-}
-```
-
-Safeguards on `/book`:
-- **Confirmation gate** — `confirmed` must be `true`, else `400`.
-- **Idempotency** — same `idempotency_key` returns the existing booking (no double-book).
-- **Price-lock** — price is read from the DB, not the request (no hallucinated prices).
+The model has no tool that books, so nothing it says (or reads in a tool result) can
+create a booking. `/book` itself also enforces: confirmation flag, API key, idempotency
+(same key → same booking; reused key for a different item → 409), DB price-lock, input
+validation.
 
 ---
+
+## Tests
+```bash
+pytest -q                                  # no database needed for most tests
+TEST_DATABASE_URL=postgresql://postgres:<pw>@localhost:5432/travel_test pytest -q   # all tests
+```
+(`createdb travel_test` first.)
 
 ## Notes
-
-- **Model**: default is `gpt-oss:120b` on Ollama Cloud. Change `OLLAMA_MODEL` in `.env` to any available cloud model.
-- **Free tier**: Ollama Cloud's free tier has session/weekly limits that reset periodically — fine for a POC.
-
----
-
-## POC2 — smart orchestration + interactive CLI
-
-Built on the `POC2` branch, on top of the multi-agent baseline (Flight / Hotel / RAG / Orchestration agents, semantic cache, conversation memory, PGVector). Nothing below changes existing behaviour or APIs — it only makes tool loading smarter and adds a CLI.
-
-| New file | Role |
-|------|------|
-| `app/router.py` | Lightweight, mostly-rule-based domain router. Inspects a query and returns which domain(s) (`flight`, `hotel`, `rag`) are relevant, before the orchestrator runs. Defaults to "all domains" when nothing matches, so nothing regresses from POC1. |
-| `app/tool_registry.py` | Central registry of specialist tools (name, domain, description, callable). The orchestrator asks for tools by domain instead of importing every agent tool directly. Adding a new domain is one `register_tool()` call. |
-| `chat.py` | Interactive REPL: `python chat.py`. Reuses `app.agent.ask()` end to end — no duplicated orchestration logic. |
-
-```bash
-python chat.py
-> Find cheapest flight
-> Book hotel
-> What's baggage policy?
-> Book both
-> exit
-```
-
-`app/agent.py` now calls the router before building the orchestration executor, so a flight-only question only loads `flight_agent_tool`, a hotel question only loads `hotel_agent_tool`, and so on — instead of always exposing all three tools as in POC1.
-
----
-
-## Push this branch to GitHub
-
-If you're setting up the repo for the first time:
-```bash
-git add .
-git commit -m "POC1: single-agent travel assistant on Ollama Cloud"
-git remote add origin <your-repo-url>   # if not already set
-git push -u origin POC1
-```
-
-If the repo already exists locally, just:
-```bash
-git checkout -b POC1
-git add .
-git commit -m "POC1: single-agent travel assistant on Ollama Cloud"
-git push -u origin POC1
-```
+- **Model**: default `gpt-oss:120b` on Ollama Cloud (`OLLAMA_MODEL` in `.env`). The free
+  tier has session/weekly limits.
+- **Existing databases** from POC1/POC2 are upgraded automatically (adds
+  `bookings.nights`, rebuilds `rag_documents` with a fixed vector size).
+- Personal/report files (`*.pdf`, `*.docx`, `*.pptx`, `report_assets/`) are git-ignored.

@@ -1,12 +1,11 @@
-import requests
-
+from langchain.agents import AgentExecutor
 from langchain_core.tools import tool
-from langchain.agents import AgentExecutor, create_tool_calling_agent
 
-from app.llm import get_llm
+from app.agents.base import build_specialist, run_specialist
+from app.api_client import ApiError, api_get
+from app.booking import PendingBooking, pending_bookings
 from app.prompts.flight_prompt import FLIGHT_PROMPT
-
-API_BASE = "http://localhost:8000"
+from app.session_context import current_session_id
 
 _executor: AgentExecutor | None = None
 
@@ -20,105 +19,66 @@ def search_flights(
     max_price: float = 0,
     cheapest_only: bool = False,
 ) -> str:
-    """Search available flights."""
-
+    """Search available flights. Leave a field empty to not filter on it.
+    Returns one line per flight starting with its id."""
     params = {}
-
     if city_from:
         params["city_from"] = city_from
-
     if city_to:
         params["city_to"] = city_to
-
-    if max_price:
+    if max_price and max_price > 0:
         params["max_price"] = max_price
-
     if cheapest_only:
         params["cheapest_only"] = True
 
-    r = requests.get(
-        f"{API_BASE}/flights",
-        params=params,
-        timeout=30,
-    )
-
-    r.raise_for_status()
-
-    flights = r.json()
+    try:
+        flights = api_get("/flights", params=params)
+    except ApiError as exc:
+        return str(exc)
 
     if not flights:
         return "No flights found."
-
     return "\n".join(
-        f"id={f['id']} | {f['airline']} | "
-        f"{f['city_from']} -> {f['city_to']} | "
-        f"Rs.{f['price']} | "
-        f"{f['departure']}"
+        f"id={f['id']} | {f['airline']} | {f['city_from']} -> {f['city_to']} | "
+        f"Rs.{f['price']} | {f['departure']}"
         for f in flights
     )
 
 
 @tool
 def propose_flight_booking(item_id: int) -> str:
-    """
-    Prepare a flight booking.
-    Never book automatically.
-    """
+    """Prepare (NOT make) a booking for one flight id taken from
+    search_flights results. The user must confirm before anything is booked."""
+    try:
+        flight = api_get(f"/flights/{int(item_id)}")
+    except ApiError as exc:
+        return "Flight not found." if exc.status == 404 else str(exc)
 
-    r = requests.get(
-        f"{API_BASE}/flights",
-        timeout=30,
-    )
-
-    r.raise_for_status()
-
-    match = next(
-        (x for x in r.json() if x["id"] == item_id),
-        None,
-    )
-
-    if not match:
-        return "flight not found."
-
-    return (
-        f"Booking ready for "
-        f"flight id={item_id} "
-        f"(Rs.{match['price']}). "
-        f"Ask user to confirm."
-    )
+    pending_bookings.propose(current_session_id(), PendingBooking(
+        item_type="flight",
+        item_id=flight["id"],
+        description=(f"{flight['airline']} {flight['city_from']}->{flight['city_to']} "
+                     f"dep {flight['departure']}"),
+        total_price=flight["price"],
+    ))
+    return (f"Proposed flight id={flight['id']} (Rs.{flight['price']}). "
+            "It is NOT booked; the user must reply 'confirm'.")
 
 
-TOOLS = [
-    search_flights,
-    propose_flight_booking,
-]
+TOOLS = [search_flights, propose_flight_booking]
 
 
 def _build_executor() -> AgentExecutor:
     """Build the Flight Agent executor once and reuse it."""
     global _executor
-
     if _executor is None:
-        llm = get_llm(temperature=0)
-
-        agent = create_tool_calling_agent(
-            llm=llm,
-            tools=TOOLS,
-            prompt=FLIGHT_PROMPT,
-        )
-
-        _executor = AgentExecutor(
-            agent=agent,
-            tools=TOOLS,
-            verbose=True,
-            max_iterations=6,
-        )
-
+        _executor = build_specialist(FLIGHT_PROMPT, TOOLS)
     return _executor
 
 
 @tool
 def flight_agent_tool(query: str) -> str:
-    """Delegate a flight-related request (search, compare, or book a
-    flight) to the Flight Agent."""
-    return _build_executor().invoke({"input": query})["output"]
+    """Delegate a flight-related request (search, compare, or prepare a
+    flight booking) to the Flight Agent. Pass the user's request with any
+    details from the conversation (cities, budget, which flight)."""
+    return run_specialist(_build_executor(), "flight", query)

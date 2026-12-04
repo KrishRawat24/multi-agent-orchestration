@@ -1,25 +1,27 @@
-import os
+"""LLM + embedding clients, built once and reused."""
+from functools import lru_cache
 
-from dotenv import load_dotenv
-from langchain_ollama import ChatOllama
+from langchain_ollama import ChatOllama, OllamaEmbeddings
 
-load_dotenv()
-
-OLLAMA_HOST = os.getenv("OLLAMA_HOST")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL")
-OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
+from app import config
 
 
-def get_llm(temperature: float = 0):
-    print(f"Using Ollama model {OLLAMA_MODEL} at {OLLAMA_HOST}")
-
+@lru_cache(maxsize=4)
+def get_llm(temperature: float = 0) -> ChatOllama:
+    """Chat model on Ollama (Cloud by default). Cached per temperature."""
     return ChatOllama(
-        model=OLLAMA_MODEL,
-        base_url=OLLAMA_HOST,
+        model=config.OLLAMA_MODEL,
+        base_url=config.OLLAMA_HOST,
         temperature=temperature,
-        client_kwargs={
-            "headers": {
-                "Authorization": f"Bearer {OLLAMA_API_KEY}"
-            }
-        },
+        client_kwargs={"headers": config.ollama_auth_headers(config.OLLAMA_HOST)},
+    )
+
+
+@lru_cache(maxsize=1)
+def get_embeddings() -> OllamaEmbeddings:
+    """Embedding model (local Ollama by default). Shared by RAG + semantic cache."""
+    return OllamaEmbeddings(
+        model=config.OLLAMA_EMBED_MODEL,
+        base_url=config.OLLAMA_EMBED_HOST,
+        client_kwargs={"headers": config.ollama_auth_headers(config.OLLAMA_EMBED_HOST)},
     )

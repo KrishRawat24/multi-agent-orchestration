@@ -1,22 +1,27 @@
+"""
+app/database.py — Postgres tables (flights, hotels, bookings) + seed data.
 
+Run once (safe to re-run):  python -m app.database
+"""
+import logging
+from datetime import datetime, timezone
 
-import os
-from datetime import datetime
-from dotenv import load_dotenv
-from sqlalchemy import (create_engine, Column, Integer, String, Float,
-                        Boolean, DateTime)
+from sqlalchemy import (Boolean, Column, DateTime, Float, Integer, String,
+                        create_engine, text)
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-load_dotenv()
+from app import config
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql://postgres:postgres@localhost:5432/travel",
-)
+logger = logging.getLogger(__name__)
 
-engine = create_engine(DATABASE_URL, echo=False, future=True)
+engine = create_engine(config.require_database_url(), echo=False, future=True,
+                       pool_pre_ping=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, future=True)
 Base = declarative_base()
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class Flight(Base):
@@ -45,12 +50,15 @@ class Booking(Base):
     id = Column(Integer, primary_key=True, index=True)
     item_type = Column(String, nullable=False)         # "flight" or "hotel"
     item_id = Column(Integer, nullable=False)
+    nights = Column(Integer, nullable=False, default=1)  # hotels only; 1 for flights
     description = Column(String, nullable=False)
-    price = Column(Float, nullable=False)
+    price = Column(Float, nullable=False)              # total price, read from DB
     status = Column(String, default="confirmed")
-    idempotency_key = Column(String, unique=True, index=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    idempotency_key = Column(String, unique=True, index=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
 
+
+CORE_TABLES = [Flight.__table__, Hotel.__table__, Booking.__table__]
 
 SAMPLE_FLIGHTS = [
     ("IndiGo",    "Delhi",  "Goa",    4200.0, "2026-07-01 06:30", True),
@@ -74,9 +82,21 @@ SAMPLE_HOTELS = [
 ]
 
 
-def init_db():
-    """Create tables and seed sample data if empty. Safe to run repeatedly."""
-    Base.metadata.create_all(engine)
+def _migrate() -> None:
+    """Small in-place upgrades for databases created by POC1/POC2."""
+    with engine.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS nights INTEGER NOT NULL DEFAULT 1"))
+
+
+def init_db() -> None:
+    """Create the core tables and seed sample data if empty. Safe to run repeatedly.
+
+    Only the core tables are created here: rag_documents needs the pgvector
+    extension first, which app.database_pgvector.init_pgvector() handles.
+    """
+    Base.metadata.create_all(engine, tables=CORE_TABLES)
+    _migrate()
     with SessionLocal() as db:
         if db.query(Flight).count() == 0:
             for a, f, t, p, dep, cheap in SAMPLE_FLIGHTS:
@@ -90,5 +110,11 @@ def init_db():
 
 
 if __name__ == "__main__":
-    init_db()
+    from sqlalchemy.exc import OperationalError
+    try:
+        init_db()
+    except OperationalError as exc:
+        raise SystemExit(f"Can't reach PostgreSQL: {str(exc.orig).splitlines()[0]}\n"
+                         "Start it (brew services start postgresql@17), create the database "
+                         "(createdb travel) and check DATABASE_URL in .env.")
     print("Database initialised with sample flights & hotels.")

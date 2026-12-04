@@ -1,10 +1,23 @@
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
 .venv/
 venv/
 *.db
-.vscode/*.log
+*.log
 .DS_Store
+.pytest_cache/
 # Added by code-review-graph
 .code-review-graph/
+# AI tool folders
+.claude/
+.cursor/
+.gemini/
+
+# Personal / report files - keep them out of the repo
+*.pdf
+*.docx
+*.pptx
+report_assets/
